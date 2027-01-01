@@ -9,10 +9,12 @@ depends: []
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 
+#include "make_sync.hpp"
 #include "message.hpp"
 #include "ramfs.hpp"
 #include "thread.hpp"
@@ -81,6 +83,7 @@ class STP23L
       : frame_timeout_ms_(frame_timeout_ms),
         topic_(LibXR::Topic::CreateTopic<Frame>(topic_name)),
         uart_(std::addressof(uart)),
+        sync_read_(LibXR::MakeSync(uart_->Read)),
         cmd_file_(LibXR::RamFS::CreateCommand("stp23l", CommandFunc, this))
   {
     ramfs.bin_.Add(cmd_file_);
@@ -117,23 +120,36 @@ class STP23L
     return -1;
   }
 
+  size_t RxSize() const
+  {
+    return uart_->Read.Port() != nullptr ? uart_->Read->Size() : 0U;
+  }
+
+  LibXR::ErrorCode ReadUart(LibXR::RawData data, uint32_t timeout_ms)
+  {
+    return timeout_ms == UINT32_MAX
+               ? sync_read_(data)
+               : sync_read_.WithTimeout(std::chrono::milliseconds{timeout_ms}, data);
+  }
+
   static void ThreadFunc(STP23L* self)
   {
     uint8_t buffer[64] = {};
 
     while (true)
     {
-      LibXR::ReadOperation ready_op(self->sem_uart_, self->frame_timeout_ms_);
-      if (self->uart_->Read({nullptr, 0}, ready_op) != LibXR::ErrorCode::OK)
+      if (self->ReadUart(LibXR::RawData{nullptr, 0U}, self->frame_timeout_ms_) !=
+          LibXR::ErrorCode::OK)
       {
         continue;
       }
 
-      while (self->uart_->read_port_->Size() > 0)
+      while (const size_t avail = self->RxSize())
       {
-        const size_t size = std::min(self->uart_->read_port_->Size(), sizeof(buffer));
-        LibXR::ReadOperation read_now;
-        if (self->uart_->Read({buffer, size}, read_now) != LibXR::ErrorCode::OK)
+        const size_t size = std::min(avail, sizeof(buffer));
+        if (self->sync_read_.WithTimeout(std::chrono::milliseconds{0},
+                                         LibXR::RawData{buffer, size}) !=
+            LibXR::ErrorCode::OK)
         {
           break;
         }
@@ -251,7 +267,7 @@ class STP23L
 
   LibXR::Topic topic_;
   LibXR::UART* uart_;
-  LibXR::Semaphore sem_uart_;
+  LibXR::Sync<&LibXR::UART::Read> sync_read_;
   LibXR::Thread thread_;
   LibXR::RamFS::File cmd_file_;
 };
