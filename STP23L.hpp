@@ -74,13 +74,9 @@ class STP23L
    * @param frame_timeout_ms 接收线程每次等待 UART 数据的超时，单位 ms。
    *                         Timeout of each wait for UART data, in ms.
    */
-  STP23L(
-      LibXR::UART& uart,
-      LibXR::RamFS& ramfs,
-      const char* topic_name = "stp23l_frame",
-      size_t task_stack_depth = 2048,
-      uint32_t frame_timeout_ms = 200)
-      : frame_timeout_ms_(frame_timeout_ms),
+  STP23L(LibXR::UART& uart, LibXR::RamFS& ramfs, const char* topic_name = "stp23l_frame",
+         size_t task_stack_depth = 2048, uint32_t frame_timeout_ms = 200)
+      : frame_timeout_ms_(std::max<uint32_t>(frame_timeout_ms, 1U)),
         topic_(LibXR::Topic::CreateTopic<Frame>(topic_name)),
         uart_(std::addressof(uart)),
         sync_read_(LibXR::MakeSync(uart_->Read)),
@@ -138,9 +134,14 @@ class STP23L
 
     while (true)
     {
-      if (self->ReadUart(LibXR::RawData{nullptr, 0U}, self->frame_timeout_ms_) !=
-          LibXR::ErrorCode::OK)
+      const auto ec =
+          self->ReadUart(LibXR::RawData{nullptr, 0U}, self->frame_timeout_ms_);
+      if (ec != LibXR::ErrorCode::OK)
       {
+        if (ec != LibXR::ErrorCode::TIMEOUT)
+        {
+          LibXR::Thread::Sleep(1);
+        }
         continue;
       }
 
